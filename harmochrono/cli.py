@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
 
+from . import media
 from .runtime import (
     _VARIANT_FILENAMES,
     DEFAULT_MODELS,
@@ -66,29 +69,64 @@ def _load_model(args):
         if mode != "neutral":
             if not args.reference:
                 raise ValueError("keep and mute require --reference")
-            model.enroll(args.reference)
+            model.enroll(args.audio["reference"])
     return model
 
 
+def _model_name(args, model):
+    return str(args.onnx) if args.onnx else args.model or model.default_preset
+
+
+def _report(result):
+    """Print one JSON object on stdout for scripts and agents."""
+    print(json.dumps(result))
+
+
 def cmd_models(args):
+    rows = []
     for name, preset in DEFAULT_MODELS.items():
         rate = 16000 if name.endswith("_16k") else 48000
         channels = "stereo" if preset["task"] == "separate" else "mono"
-        print(f"{name:16} {preset['task']:10} {rate} Hz {channels}")
+        rows.append({"name": name, "task": preset["task"], "sample_rate": rate, "channels": channels})
+    if args.json:
+        _report({"models": rows})
+        return 0
+    for row in rows:
+        print(f"{row['name']:16} {row['task']:10} {row['sample_rate']} Hz {row['channels']}")
     return 0
 
 
 def cmd_separate(args):
     model = _load_model(args)
     folder = Path(args.output_dir)
+    mix = Path(args.mix) if args.mix else None
+    # Stems are float WAV. Another mix format, including video, is encoded afterwards.
+    staged_mix = mix if mix is None or mix.suffix.lower() == ".wav" else args.tmp / "mix.wav"
+    t0 = time.perf_counter()
     stats = model.process_file(
-        args.input,
+        args.audio["input"],
         folder / "vocals.wav",
         folder / "accompaniment.wav",
-        mix=args.mix,
+        mix=staged_mix,
         vocal_gain=args.vocal_gain,
         music_gain=args.music_gain,
     )
+    if staged_mix != mix:
+        media.encode(staged_mix, mix, video_source=args.input)
+    if args.json:
+        outputs = {"vocals": str(folder / "vocals.wav"), "accompaniment": str(folder / "accompaniment.wav")}
+        if mix is not None:
+            outputs["mix"] = str(mix)
+        _report({
+            "command": "separate",
+            "model": _model_name(args, model),
+            "input": str(args.input),
+            "outputs": outputs,
+            "sample_rate": stats["output_rate"],
+            "duration_s": round(stats["output_frames"] / stats["output_rate"], 3),
+            "seconds": round(time.perf_counter() - t0, 3),
+        })
+        return 0
     print(f"Saved stereo stems to {folder} ({stats['output_frames']} frames at {stats['output_rate']} Hz)")
     return 0
 
@@ -97,6 +135,8 @@ def cmd_clean(args: argparse.Namespace) -> int:
     iso = _load_model(args)
     in_p = Path(args.input)
     out_p = Path(args.output)
+    # Write WAV first when soundfile cannot produce the requested format.
+    dst = out_p if media.writable(out_p) else args.tmp / "processed.wav"
     t0 = time.perf_counter()
     last_percent = -1
 
@@ -111,16 +151,31 @@ def cmd_clean(args: argparse.Namespace) -> int:
 
     show = args.progress if args.progress is not None else sys.stderr.isatty()
     stats = iso.process_file_streaming(
-        in_p,
-        out_p,
+        args.audio["input"],
+        dst,
         output_sample_rate=48000 if args.force_48k else None,
         progress=progress if show else None,
     )
     if show:
         print(file=sys.stderr)
+    if dst != out_p:
+        media.encode(dst, out_p, video_source=in_p)
     sr = stats["output_rate"]
     dt = time.perf_counter() - t0
     dur = stats["output_frames"] / float(sr)
+    if args.json:
+        _report({
+            "command": args.cmd,
+            "model": _model_name(args, iso),
+            **({"mode": iso.mode} if iso.task == "lock" else {}),
+            "input": str(in_p),
+            "output": str(out_p),
+            "sample_rate": sr,
+            "duration_s": round(dur, 3),
+            "seconds": round(dt, 3),
+            "delay_ms": round(iso.algorithmic_delay_ms, 2),
+        })
+        return 0
     mode = f"Block-{iso.block_frames}" if iso.is_block_mode else "10ms"
     cg = "+CUDAGraph" if iso.cuda_graph_enabled else ""
     iob = "+IOBind" if iso.use_cuda_iobinding else ""
@@ -141,7 +196,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         import soundfile as sf
 
         # Read at most a minute, outside the timed loop. Replay only complete hops.
-        with sf.SoundFile(args.input) as source:
+        with sf.SoundFile(args.audio["input"]) as source:
             if source.samplerate != iso.sample_rate or source.channels != iso.channels:
                 raise ValueError(f"Benchmark expects {iso.sample_rate} Hz, {iso.channels} channel(s)")
             data = source.read(60 * iso.sample_rate, dtype="float32")
@@ -212,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--provider", default=None, help="Optional explicit ONNX Runtime execution provider")
         p.add_argument("--no-cuda-graph", action="store_true", help="Disable CUDA Graph capture on CUDA EP")
         p.add_argument("--trt-cache", default="", help="Directory for TensorRT FP16 engine cache")
+        p.add_argument("--json", action="store_true", help="Print one JSON result on stdout")
 
     def add_speech(p):
         p.add_argument("--attenuation-limit-db", type=float, help="Soft wet/dry attenuation limit in dB")
@@ -223,26 +279,28 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--encoder", help="Local CAM++ encoder for use with --onnx")
         p.add_argument("--mode", choices=VoiceLock.modes)
 
-    sub.add_parser("models", help="List supported presets").set_defaults(func=cmd_models)
+    models = sub.add_parser("models", help="List supported presets")
+    models.add_argument("--json", action="store_true", help="Print presets as JSON")
+    models.set_defaults(func=cmd_models)
     sep = sub.add_parser("separate", help="Split music into stereo vocals and accompaniment")
-    sep.add_argument("input")
-    sep.add_argument("--output-dir", required=True)
-    sep.add_argument("--mix", help="Optional WAV destination for the custom mix")
+    sep.add_argument("input", help="Audio or video file")
+    sep.add_argument("--output-dir", required=True, help="Folder for vocals.wav and accompaniment.wav")
+    sep.add_argument("--mix", help="Optional custom mix: WAV, another audio format, or video with the input's picture")
     sep.add_argument("--vocal-gain", type=float, default=1.0)
     sep.add_argument("--music-gain", type=float, default=1.0)
     add_common(sep)
     sep.set_defaults(func=cmd_separate)
 
     lock = sub.add_parser("lock", help="Keep or mute a reference speaker, or clean all speech")
-    lock.add_argument("input")
-    lock.add_argument("output")
+    lock.add_argument("input", help="Audio or video file")
+    lock.add_argument("output", help="Audio file, or a video file to keep the input's picture")
     add_common(lock)
     add_speaker(lock)
     lock.set_defaults(func=cmd_clean, force_48k=False, progress=None)
 
     p_cln = sub.add_parser("clean", help="Isolate speech from an audio file")
-    p_cln.add_argument("input", help="Path to noisy input WAV/FLAC")
-    p_cln.add_argument("output", help="Path to cleaned output WAV")
+    p_cln.add_argument("input", help="Noisy audio or video file")
+    p_cln.add_argument("output", help="Audio file, or a video file to keep the input's picture")
     p_cln.add_argument("--force-48k", action="store_true", help="Always save output at 48 kHz")
     p_cln.add_argument(
         "--progress", action=argparse.BooleanOptionalAction, default=None, help="Show progress on stderr"
@@ -273,8 +331,21 @@ def main(argv: list[str] | None = None) -> int:
         path = getattr(args, name, None)
         if path and not Path(path).is_file():
             ap.error(f"{name} file not found: {path}")
+    outputs = [getattr(args, "output", None), getattr(args, "mix", None)]
     try:
-        return int(args.func(args))
+        if args.cmd in ("clean", "lock") and Path(args.input).resolve() == Path(args.output).resolve():
+            raise ValueError("Use distinct input and output files")
+        if any(out and media.is_video(out) for out in outputs) and not media.has_video_stream(args.input):
+            raise ValueError("A video output needs a video input to copy the picture from")
+        with tempfile.TemporaryDirectory(prefix="harmochrono-") as tmp:
+            args.tmp = Path(tmp)
+            # Decode video and compressed audio once, before loading a model.
+            args.audio = {
+                name: media.decode(getattr(args, name), args.tmp)
+                for name in ("input", "reference")
+                if getattr(args, name, None)
+            }
+            return int(args.func(args))
     except ValueError as exc:
         ap.error(str(exc))
 

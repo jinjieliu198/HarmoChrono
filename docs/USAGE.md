@@ -73,6 +73,18 @@ harmochrono bench --model pro --variant int8 --device cpu --threads 4
 harmochrono bench --model pro --variant block64_fp16 --device cuda
 ```
 
+## Video files and agents
+
+With `ffmpeg` and `ffprobe` on PATH, `clean`, `lock` and `separate` accept any file ffmpeg can decode, such as MP4, MOV, MKV, WebM, M4A or AAC. The first audio stream is processed. A video output copies the input's picture and replaces only the audio track (AAC; FLAC in MKV, Opus in WebM). Keep the input's container, because the picture is not re-encoded. Other outputs, such as MP3 or M4A, are encoded from the processed WAV.
+
+```bash
+harmochrono clean interview.mp4 interview_clean.mp4 --model se_pro_48k
+harmochrono lock podcast.mp4 host.mp4 --reference host_sample.wav --mode keep
+harmochrono separate clip.mp4 --output-dir stems --mix karaoke.mp4 --vocal-gain 0
+```
+
+`--json` prints one result object on stdout, with the output paths, duration, sample rate and processing time. `harmochrono models --json` lists the presets. The [agent skill](../skills/harmochrono/SKILL.md) tells coding and video agents which command to use.
+
 ## Python
 
 ```python
