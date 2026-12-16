@@ -268,6 +268,11 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("keep and mute require --reference")
     if args.cmd == "separate" and not args.mix and (args.vocal_gain, args.music_gain) != (1, 1):
         ap.error("Use --mix PATH to render custom gains")
+    # Check audio paths before any model download.
+    for name in ("input", "reference"):
+        path = getattr(args, name, None)
+        if path and not Path(path).is_file():
+            ap.error(f"{name} file not found: {path}")
     try:
         return int(args.func(args))
     except ValueError as exc:

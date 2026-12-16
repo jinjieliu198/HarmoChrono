@@ -68,6 +68,33 @@ def test_cli_models(capsys):
         cli.main(["lock", "a.wav", "b.wav", "--mode", "mute"])
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["clean", "missing.wav", "out.wav"],
+        ["separate", "missing.wav", "--output-dir", "stems"],
+        ["lock", "missing.wav", "out.wav", "--mode", "neutral"],
+        ["bench", "--input", "missing.wav"],
+    ],
+)
+def test_cli_missing_input(argv, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runtime, "hf_hub_download", lambda **kw: pytest.fail("downloaded a model"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
+    assert "input file not found: missing.wav" in capsys.readouterr().err
+
+
+def test_cli_missing_reference(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    sf.write("call.wav", signal(1600), 16000)
+    monkeypatch.setattr(runtime, "hf_hub_download", lambda **kw: pytest.fail("downloaded a model"))
+    with pytest.raises(SystemExit):
+        cli.main(["lock", "call.wav", "out.wav", "--reference", "voice.wav"])
+    assert "reference file not found: voice.wav" in capsys.readouterr().err
+
+
 @pytest.fixture
 def models(monkeypatch):
     folder = os.getenv("HARMOCHRONO_TEST_V12")
