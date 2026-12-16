@@ -66,3 +66,7 @@ Repository = "https://github.com/vovanphuc/HarmoChrono"
 
 [tool.setuptools.packages.find]
 include = ["harmochrono*"]
+
+[tool.pytest.ini_options]
+# The LiveKit plugin has its own test suite and dependencies.
+testpaths = ["tests"]
