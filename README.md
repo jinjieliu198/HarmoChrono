@@ -45,6 +45,8 @@ harmochrono lock meeting.wav speaker.wav --reference voice.wav --mode keep
 
 Use `harmochrono models` to list presets and `harmochrono bench --model sep_base_48k --device cpu` to measure your device.
 
+With `ffmpeg` installed, the CLI also reads and writes video and compressed audio. `harmochrono clean interview.mp4 clean.mp4` replaces the audio and copies the picture. Add `--json` for a machine-readable result. Coding and video agents can load the [HarmoChrono skill](skills/harmochrono/SKILL.md).
+
 For LiveKit Agents, install the [LiveKit plugin](https://pypi.org/project/livekit-plugins-harmochrono/) with `python -m pip install --upgrade "livekit-plugins-harmochrono>=1.2.0"`. It includes the SDK and supports speech enhancement and Voice Lock.
 
 [Python examples](docs/USAGE.md#music-and-speaker-selection) · [Streaming API](docs/STREAMING.md) · [CLI and GPU examples](docs/USAGE.md) · [Pipecat](integrations/pipecat/harmochrono_filter.py) · [LiveKit Agents](integrations/livekit/livekit-plugins-harmochrono/README.md) · [Microphone example](examples/stream_microphone.py)
