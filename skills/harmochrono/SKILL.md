@@ -1,6 +1,6 @@
 ---
 name: harmochrono
-description: Clean noisy speech, split a song into vocals and backing track, or keep or mute one speaker, in audio or video files, locally on CPU with the harmochrono CLI. Use when footage has background noise, wind, room echo or crowd under the voice; before transcribing or captioning noisy speech; when a music track needs an instrumental or karaoke version; or when one voice should be kept or removed from a recording.
+description: Clean noisy speech, split a song into vocals and backing track, or keep or mute one speaker, in audio or video files, locally on CPU with the harmochrono CLI. Use when footage has background noise, wind, traffic or crowd under the voice; before transcribing or captioning noisy speech; when a music track needs an instrumental or karaoke version; or when one voice should be kept or removed from a recording.
 ---
 
 # HarmoChrono
